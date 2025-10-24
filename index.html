@@ -1,0 +1,251 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>TD — Multi Towers + Per-Tower Upgrades</title>
+  <style>
+    html,body{height:100%;margin:0;font-family:Inter,Arial,Helvetica,sans-serif;background:#0f1113;color:#eaeaea}
+    #canvasWrap { position:absolute; left:10px; top:10px; }
+    canvas { background: linear-gradient(#6a9,#4a7); border:4px solid #111; display:block; }
+    #ui { position:absolute; left:830px; top:10px; width:320px; }
+    .panel { background:#121317; padding:12px; border-radius:10px; box-shadow:0 8px 20px rgba(0,0,0,0.7); margin-bottom:12px; }
+    h3{margin:0 0 8px 0;color:#fff}
+    .row { display:flex; gap:8px; align-items:center; }
+    .towerBtn { display:flex; flex-direction:column; gap:6px; align-items:center; justify-content:center;
+               width:72px; height:72px; border-radius:8px; cursor:pointer; border:2px solid transparent; }
+    .towerBtn.selected { box-shadow:0 6px 18px rgba(0,0,0,0.6); transform:translateY(-3px); border-color: rgba(255,255,255,0.08); }
+    .towerIcon { width:36px; height:36px; border-radius:6px; display:block; }
+    .small { font-size:0.9rem; color:#bfc7d0; }
+    button { padding:8px 10px; border-radius:8px; border:none; cursor:pointer; background:#23bf6e; color:#022; font-weight:600; }
+    button:disabled{opacity:0.45; cursor:default}
+    #log { max-height:120px; overflow:auto; font-size:0.9rem; color:#cbd5df; }
+    .stat { margin:6px 0; }
+    .towerStats { margin-top:8px; background:rgba(255,255,255,0.02); padding:8px; border-radius:8px; position:relative; }
+    .upgradeBox { display:flex; gap:8px; align-items:center; margin-top:8px; position:absolute; top:-50px; left:40px; background:rgba(30,30,30,0.85); padding:6px 8px; border-radius:6px; display:none; }
+    .upgradeBtn { padding:6px 8px; border-radius:6px; border:none; cursor:pointer; background:#5a6cff; color:white; }
+    .sellBtn { padding:6px 8px; border-radius:6px; border:none; cursor:pointer; background:#ff6b6b; color:white; }
+    .tileBlocked { background:rgba(0,0,0,0.2); }
+    .center { text-align:center; }
+  </style>
+</head>
+<body>
+  <div id="canvasWrap">
+    <canvas id="game" width="800" height="560"></canvas>
+  </div>
+
+  <div id="ui">
+    <div class="panel">
+      <h3>Tower Defense — Upgrades</h3>
+      <div class="row">
+        <div style="flex:1">
+          <div><strong>Gold:</strong> <span id="gold">100</span></div>
+          <div><strong>Lives:</strong> <span id="lives">20</span></div>
+          <div><strong>Wave:</strong> <span id="wave">0</span></div>
+        </div>
+        <div>
+          <button id="startGame">Start Game</button>
+        </div>
+      </div>
+      <div class="small" style="margin-top:8px">Select tower type below, then click an empty tile to place it. Click a placed tower to view upgrades/sell.</div>
+    </div>
+
+    <div class="panel">
+      <h4 style="margin-bottom:8px">Choose Tower</h4>
+      <div class="row" id="towerTypesRow"></div>
+    </div>
+
+    <div class="panel">
+      <h4 style="margin-bottom:6px">Selected Tower</h4>
+      <div id="selectedInfo" class="towerStats">
+        <div class="small">No tower selected.</div>
+        <div class="upgradeBox" id="upgradePopup">
+          <span id="upgradeText"></span>
+          <button id="popupUpgradeBtn" disabled>Upgrade</button>
+        </div>
+      </div>
+      <div style="margin-top:8px; display:flex; gap:8px;">
+        <button id="upgradeTower" disabled class="upgradeBtn">Upgrade</button>
+        <button id="sellTower" disabled class="sellBtn">Sell</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h4 style="margin-bottom:4px">Controls / Tips</h4>
+      <div class="small">
+        - Basic: cheap balanced tower.<br>
+        - Sniper: long range, high damage.<br>
+        - Rapid: very fast, low damage.<br>
+        - Splash: deals area damage on hit.<br>
+        Upgrades: each tower has 3 levels (cost scales).
+      </div>
+    </div>
+
+    <div class="panel">
+      <h4 style="margin-bottom:6px">Log</h4>
+      <div id="log"></div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const TILE = 40;
+  const ROWS = Math.floor(canvas.height / TILE);
+  const COLS = Math.floor(canvas.width / TILE);
+
+  const goldEl = document.getElementById('gold');
+  const livesEl = document.getElementById('lives');
+  const waveEl = document.getElementById('wave');
+  const startGameBtn = document.getElementById('startGame');
+  const logEl = document.getElementById('log');
+  const towerTypesRow = document.getElementById('towerTypesRow');
+  const selectedInfo = document.getElementById('selectedInfo');
+  const upgradeTowerBtn = document.getElementById('upgradeTower');
+  const sellTowerBtn = document.getElementById('sellTower');
+  const upgradePopup = document.getElementById('upgradePopup');
+  const upgradeText = document.getElementById('upgradeText');
+  const popupUpgradeBtn = document.getElementById('popupUpgradeBtn');
+
+  let gold = 120;
+  let lives = 20;
+  let wave = 0;
+  let playing = true;
+  let selectedTower = null;
+  let placingType = null;
+  let autoNextWave = false;
+
+  const grid = [];
+  for (let r=0;r<ROWS;r++){
+    grid[r] = [];
+    for (let c=0;c<COLS;c++){ grid[r][c] = { blocked:false, hasTower:false }; }
+  }
+
+  const pathTiles = [
+    {r:6,c:0},{r:6,c:1},{r:6,c:2},{r:6,c:3},{r:6,c:4},{r:5,c:4},{r:4,c:4},{r:3,c:4},
+    {r:3,c:5},{r:3,c:6},{r:4,c:6},{r:5,c:6},{r:6,c:6},{r:7,c:6},{r:8,c:6},{r:8,c:7},
+    {r:8,c:8},{r:7,c:8},{r:6,c:8},{r:5,c:8},{r:4,c:8},{r:4,c:9},{r:4,c:10},{r:5,c:10},
+    {r:6,c:10},{r:7,c:10},{r:8,c:10},{r:9,c:10},{r:9,c:11},{r:9,c:12},{r:9,c:13},{r:9,c:14},
+    {r:8,c:14},{r:7,c:14},{r:6,c:14},{r:5,c:14},{r:4,c:14},{r:3,c:14},{r:2,c:14},{r:1,c:14}
+  ];
+  pathTiles.forEach(p=> grid[p.r][p.c].blocked = true);
+
+  function tileCenter(r,c){ return { x: c*TILE + TILE/2, y: r*TILE + TILE/2 }; }
+
+  const TOWER_TYPES = {
+    Basic: { display:'Basic', color:'#e6e6e6', cost:50, baseDamage:8, baseRate:1.0, baseRange:90, special:'single' },
+    Sniper: { display:'Sniper', color:'#ffd873', cost:110, baseDamage:28, baseRate:0.45, baseRange:220, special:'single' },
+    Rapid: { display:'Rapid', color:'#7be5ff', cost:75, baseDamage:4, baseRate:3.5, baseRange:80, special:'single' },
+    Splash: { display:'Splash', color:'#ff9fb3', cost:120, baseDamage:12, baseRate:0.9, baseRange:100, special:'splash', splashRadius:28 }
+  };
+
+  let selectedTypeName = null;
+  Object.keys(TOWER_TYPES).forEach(key=>{
+    const t = TOWER_TYPES[key];
+    const btn = document.createElement('div');
+    btn.className='towerBtn';
+    btn.title = `${t.display}\nCost: ${t.cost}`;
+    btn.innerHTML=`<div class="towerIcon" style="background:${t.color};border:2px solid rgba(0,0,0,0.2)"></div><div style="font-size:12px">${t.display}<div style="font-size:11px;color:#bfc7d0">${t.cost}</div></div>`;
+    btn.addEventListener('click',()=>{
+      if(selectedTypeName===key){selectedTypeName=null; placingType=null; btn.classList.remove('selected');}
+      else {[...towerTypesRow.children].forEach(c=>c.classList.remove('selected')); btn.classList.add('selected'); selectedTypeName=key; placingType=key;}
+      updateSelectedInfo();
+    });
+    towerTypesRow.appendChild(btn);
+  });
+
+  class Enemy { constructor(hp,speed,reward){this.hp=this.maxHp=hp;this.speed=speed;this.reward=reward;this.pathIndex=0;const start=tileCenter(pathTiles[0].r,pathTiles[0].c);this.x=start.x;this.y=start.y;this.reachedEnd=false;} update(dt){if(this.pathIndex>=pathTiles.length-1){this.reachedEnd=true;return;}const a=tileCenter(pathTiles[this.pathIndex].r,pathTiles[this.pathIndex].c);const b=tileCenter(pathTiles[this.pathIndex+1].r,pathTiles[this.pathIndex+1].c);const dx=b.x-a.x,dy=b.y-a.y;const len=Math.hypot(dx,dy)||1;const dirx=dx/len,diry=dy/len;this.x+=dirx*this.speed*dt;this.y+=diry*this.speed*dt;if((dirx>0&&this.x>=b.x-1)||(dirx<0&&this.x<=b.x+1)||(diry>0&&this.y>=b.y-1)||(diry<0&&this.y<=b.y+1)){this.pathIndex++;if(this.pathIndex>=pathTiles.length-1)this.reachedEnd=true;}} draw(ctx){ctx.fillStyle='#c94b4b';ctx.beginPath();ctx.arc(this.x,this.y,12,0,Math.PI*2);ctx.fill();const w=26,h=5;ctx.fillStyle='rgba(0,0,0,0.6)';ctx.fillRect(this.x-w/2,this.y-20,w,h);ctx.fillStyle='#4bff9e';ctx.fillRect(this.x-w/2,this.y-20,w*(Math.max(0,this.hp)/this.maxHp),h);}}
+
+  class Bullet{constructor(x,y,target,damage,owner){this.x=x;this.y=y;this.target=target;this.damage=damage;this.owner=owner;this.speed=420;this.alive=true;} update(dt){if(!this.target||this.target.hp<=0){this.alive=false;return;}const dx=this.target.x-this.x,dy=this.target.y-this.y,dist=Math.hypot(dx,dy);if(dist<6){if(this.owner.special==='splash'){const r=this.owner.splashRadius||28;for(let e of enemies){if(Math.hypot(e.x-this.x,e.y-this.y)<=r)e.hp-=this.damage;}}else this.target.hp-=this.damage;this.alive=false;return;}const nx=dx/dist,ny=dy/dist;this.x+=nx*this.speed*dt;this.y+=ny*this.speed*dt;} draw(ctx){ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(this.x,this.y,4,0,Math.PI*2);ctx.fill();}}
+
+  class Tower{constructor(r,c,typeKey){this.r=r;this.c=c;this.typeKey=typeKey;const tdef=TOWER_TYPES[typeKey];const center=tileCenter(r,c);this.x=center.x;this.y=center.y;this.color=tdef.color;this.damage=tdef.baseDamage;this.fireRate=tdef.baseRate;this.range=tdef.baseRange;this.cooldown=0;this.level=1;this.maxLevel=3;this.baseCost=tdef.cost;this.sellValue=Math.round(this.baseCost*0.5);this.special=tdef.special||'single';this.splashRadius=tdef.splashRadius||0;} update(dt){this.cooldown-=dt;if(this.cooldown<=0){let target=null,bestDist=Infinity;for(const e of enemies){if(e.hp<=0)continue;const d=Math.hypot(e.x-this.x,e.y-this.y);if(d<=this.range&&d<bestDist){bestDist=d;target=e;}} if(target){bullets.push(new Bullet(this.x,this.y,target,this.damage,this));this.cooldown=1/this.fireRate;}}} draw(ctx,isSelected=false){ctx.fillStyle=this.color;ctx.beginPath();ctx.rect(this.x-18,this.y-18,36,36);ctx.fill();ctx.fillStyle='#111';ctx.font='12px Arial';ctx.textAlign='center';ctx.fillText('L'+this.level,this.x,this.y+5);if(isSelected){ctx.beginPath();ctx.strokeStyle='rgba(255,255,255,0.14)';ctx.arc(this.x,this.y,this.range,0,Math.PI*2);ctx.stroke();}} upgradeCost(){if(this.level>=this.maxLevel)return 0;return Math.round(this.baseCost*(0.6+this.level*0.9));} canUpgrade(){return this.level<this.maxLevel;} upgrade(){if(!this.canUpgrade())return false;const cost=this.upgradeCost();if(gold<cost)return false;gold-=cost;this.level++;this.damage=Math.round(this.damage*1.6);this.fireRate*=1.18;this.range=Math.min(300,this.range+12);this.sellValue=Math.round(this.sellValue*1.4)+Math.round(cost*0.4);appendLog(`${this.typeKey} upgraded to level ${this.level} (-${cost}g)`);return true;} sell(){gold+=this.sellValue;appendLog(`Sold ${this.typeKey} for ${this.sellValue}g`);}}
+  
+  let towers=[], enemies=[], bullets=[];
+
+  function spawnWave(n){for(let i=0;i<n;i++){setTimeout(()=>{const hp=30+wave*14;const speed=40+Math.min(160,wave*6);const reward=10+Math.min(30,Math.floor(wave/2));enemies.push(new Enemy(hp,speed,reward));},i*450);}}
+
+  canvas.addEventListener('click',(ev)=>{
+    const rect=canvas.getBoundingClientRect();
+    const mx=ev.clientX-rect.left,my=ev.clientY-rect.top;
+    const c=Math.floor(mx/TILE),r=Math.floor(my/TILE);
+    if(r<0||r>=ROWS||c<0||c>=COLS)return;
+    const clicked=towers.find(t=>t.r===r&&t.c===c);
+    if(clicked){selectedTower=clicked; showUpgradePopup(); updateSelectedInfo(); return;}
+    if(!selectedTypeName){selectedTower=null; updateSelectedInfo(); appendLog('No tower type selected'); return;}
+    if(grid[r][c].blocked){selectedTower=null; updateSelectedInfo(); appendLog('Cannot place on path'); return;}
+    if(grid[r][c].hasTower){selectedTower=null; updateSelectedInfo(); appendLog('Tile occupied'); return;}
+    const tDef=TOWER_TYPES[selectedTypeName];
+    if(gold>=tDef.cost){gold-=tDef.cost; const tw=new Tower(r,c,selectedTypeName); towers.push(tw); grid[r][c].hasTower=true; selectedTower=tw; showUpgradePopup(); updateSelectedInfo(); appendLog(`${selectedTypeName} placed (-${tDef.cost}g)`);}
+    else appendLog('Not enough gold to place');
+  });
+
+  startGameBtn.addEventListener('click',()=>{startGameBtn.disabled=true; startWave();});
+
+  function startWave(){
+    wave++; appendLog(`Wave ${wave} started`); const enemyCount=4+Math.floor(wave*1.6); spawnWave(enemyCount);
+  }
+
+  function showUpgradePopup(){
+    if(!selectedTower){upgradePopup.style.display='none'; return;}
+    const t=selectedTower;
+    const cost=t.canUpgrade()?t.upgradeCost():'MAX';
+    upgradeText.textContent=`Upgrade: ${cost}g | Damage +${Math.round(t.damage*0.6)} | Range +12`;
+    upgradePopup.style.display='block'; popupUpgradeBtn.disabled=true;
+    if(t.canUpgrade()&&gold>=t.upgradeCost()){setTimeout(()=>{popupUpgradeBtn.disabled=false;},3000);}
+  }
+
+  popupUpgradeBtn.addEventListener('click',()=>{
+    if(selectedTower && selectedTower.canUpgrade()){selectedTower.upgrade(); showUpgradePopup(); updateSelectedInfo();}
+  });
+
+  upgradeTowerBtn.addEventListener('click',()=>{if(selectedTower)selectedTower.upgrade(); showUpgradePopup(); updateSelectedInfo();});
+  sellTowerBtn.addEventListener('click',()=>{if(!selectedTower)return; const idx=towers.indexOf(selectedTower); if(idx>=0){selectedTower.sell(); grid[selectedTower.r][selectedTower.c].hasTower=false; towers.splice(idx,1); selectedTower=null; upgradePopup.style.display='none'; updateSelectedInfo();}});
+
+  function appendLog(txt){const d=document.createElement('div'); d.textContent=txt; logEl.prepend(d); while(logEl.children.length>10) logEl.removeChild(logEl.lastChild);}
+
+  let last=performance.now();
+  function loop(now){const dt=(now-last)/1000; last=now; update(dt); draw(); if(playing) requestAnimationFrame(loop);}
+  function update(dt){
+    for(const e of enemies)e.update(dt);
+    for(let i=enemies.length-1;i>=0;i--){const e=enemies[i];if(e.reachedEnd){lives--;enemies.splice(i,1);appendLog('Enemy reached the end! -1 life'); if(lives<=0){gameOver(); return;}}else if(e.hp<=0){gold+=e.reward; appendLog(`+${e.reward}g`); enemies.splice(i,1);}}
+    towers.forEach(t=>t.update(dt));
+    for(let i=bullets.length-1;i>=0;i--){bullets[i].update(dt); if(!bullets[i].alive) bullets.splice(i,1);}
+    goldEl.textContent=Math.floor(gold); livesEl.textContent=lives; waveEl.textContent=wave;
+    sellTowerBtn.disabled=!selectedTower;
+    upgradeTowerBtn.disabled=!(selectedTower&&selectedTower.canUpgrade()&&gold>=selectedTower.upgradeCost());
+    if(selectedTower&&!towers.includes(selectedTower)){selectedTower=null; updateSelectedInfo(); upgradePopup.style.display='none';}
+    // auto start next wave if cleared
+    if(enemies.length===0 && startGameBtn.disabled){startWave();}
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    for(let r=0;r<ROWS;r++){for(let c=0;c<COLS;c++){const x=c*TILE,y=r*TILE; ctx.fillStyle=((r+c)%2===0)?'rgba(255,255,255,0.02)':'rgba(0,0,0,0.02)'; ctx.fillRect(x,y,TILE,TILE); ctx.strokeStyle='rgba(0,0,0,0.06)';ctx.strokeRect(x,y,TILE,TILE);}}
+    for(let p of pathTiles){ctx.fillStyle='#bfbfbf'; ctx.fillRect(p.c*TILE+2,p.r*TILE+2,TILE-4,TILE-4);}
+    towers.forEach(t=>t.draw(ctx,t===selectedTower));
+    enemies.forEach(e=>e.draw(ctx));
+    bullets.forEach(b=>b.draw(ctx));
+  }
+
+  function gameOver(){playing=false; appendLog('Game over.'); ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.fillStyle='#fff'; ctx.font='48px Arial'; ctx.textAlign='center'; ctx.fillText('Game Over',canvas.width/2,canvas.height/2-10);}
+
+  function updateSelectedInfo(){
+    if(!selectedTower){selectedInfo.innerHTML=selectedTypeName?`<div class="small center">Placing: <strong>${TOWER_TYPES[selectedTypeName].display}</strong><div style="margin-top:6px">Cost: ${TOWER_TYPES[selectedTypeName].cost}g</div></div>`:`<div class="small">No tower selected.</div>`; upgradeTowerBtn.disabled=true; sellTowerBtn.disabled=true; return;}
+    const t=selectedTower; const nextCost=t.canUpgrade()?t.upgradeCost():'MAX';
+    selectedInfo.innerHTML=`<div><strong>${t.typeKey} (Level ${t.level})</strong></div>
+      <div class="stat small">Damage: ${t.damage}</div>
+      <div class="stat small">Fire Rate: ${t.fireRate.toFixed(2)} /s</div>
+      <div class="stat small">Range: ${Math.round(t.range)}</div>
+      <div class="stat small">Sell value: ${t.sellValue}g</div>
+      <div class="stat small">Upgrade cost: <strong>${nextCost}</strong></div>`;
+    upgradeTowerBtn.disabled=!(t.canUpgrade()&&gold>=t.upgradeCost());
+    sellTowerBtn.disabled=false;
+  }
+
+  updateSelectedInfo();
+  requestAnimationFrame(loop);
+  document.body.onselectstart=()=>false;
+})();
+</script>
+</body>
+</html>
